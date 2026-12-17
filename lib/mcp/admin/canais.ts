@@ -174,12 +174,13 @@ export function criarFerramentasEscritaCanais(auth: McpAuthResult): AdminToolDef
         throw new AdminValidationError("Nome do canal inválido.");
       }
 
+      const apelidoCanal = parsed.data.display_name;
       const desfecho = await comIdempotencia({
         db: ctx.supabase,
         organizationId: ctx.organizationId,
         endpoint: "mcp:crm_admin_create_channel",
         chave: idempotencyKey,
-        corpo: { display_name: parsed.data.display_name ?? null },
+        corpo: { display_name: apelidoCanal ?? null },
         executar: async () => {
           const canal = await prepararCanalAdministrativo(ctx.supabase, {
             organizationId: ctx.organizationId,

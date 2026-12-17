@@ -28,10 +28,16 @@ export async function prepararCanalAdministrativo(
     displayName?: string;
   },
 ): Promise<CanalSeguroResumo> {
+  const waha = getWahaClient();
+  if (!waha) {
+    throw new Error(
+      "O WhatsApp (WAHA) não está configurado neste ambiente: faltam WAHA_API_BASE_URL e/ou WAHA_API_KEY.",
+    );
+  }
   const { channel, replay } = await connectWahaChannel(
     supabase,
     supabase,
-    getWahaClient(),
+    waha,
     {
       organizationId: args.organizationId,
       idempotencyKey: args.idempotencyKey,
@@ -40,15 +46,28 @@ export async function prepararCanalAdministrativo(
       displayName: args.displayName,
     },
   );
+  const apelido = channel.display_name;
   return {
     id: channel.id,
     organization_id: channel.organization_id,
     status: channel.status,
-    display_name: channel.display_name ?? null,
+    display_name: apelido ?? null,
     phone_number: channel.phone_number ?? null,
     status_reason: channel.status_reason ?? null,
     replay,
   };
+}
+
+/** Lista resumo seguro de canais ativos para opções de configuração de agentes. */
+export async function listarCanaisAtivosParaOpcoes(
+  supabase: SupabaseClient,
+  organizationId: string,
+) {
+  return supabase
+    .from("channel_sessions")
+    .select("id, display_name, status")
+    .eq("organization_id", organizationId)
+    .is("archived_at", null);
 }
 
 /**
@@ -72,6 +91,11 @@ export async function reconectarCanalSuave(
     throw new Error("Este canal não possui sessão de transporte configurada.");
   }
   const client = getWahaClient();
+  if (!client) {
+    throw new Error(
+      "O WhatsApp (WAHA) não está configurado neste ambiente: faltam WAHA_API_BASE_URL e/ou WAHA_API_KEY.",
+    );
+  }
   await client.startExistingSession(canal.waha_session_name);
   return { id: canal.id, status: canal.status };
 }

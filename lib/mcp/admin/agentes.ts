@@ -11,6 +11,7 @@ import {
   versionPatchSchema,
 } from "@/lib/ai/agents/validation";
 import { audit } from "@/lib/audit";
+import { listarCanaisAtivosParaOpcoes } from "@/lib/channels/sessao-admin";
 import { lerAmbiente } from "@/lib/instalacao/ambiente";
 import { TOOL_CATALOG } from "@/lib/mcp/tools/catalog";
 
@@ -157,11 +158,7 @@ export function criarFerramentasLeituraAgentes(auth: McpAuthResult): AdminToolDe
     handler: async (_input, ctx) => {
       exigirAutorizacaoAdministrativa(ctx, auth, "config:read");
       const [channels, credentials, models] = await Promise.all([
-        ctx.supabase
-          .from("channel_sessions")
-          .select("id, display_name, status")
-          .eq("organization_id", ctx.organizationId)
-          .is("archived_at", null),
+        listarCanaisAtivosParaOpcoes(ctx.supabase, ctx.organizationId),
         ctx.supabase
           .from("ai_provider_credentials_safe")
           .select("id, provider, label, validated_at")
@@ -419,6 +416,9 @@ export function criarFerramentasEscritaAgentes(auth: McpAuthResult): AdminToolDe
             followup: v.followup,
             voz_enabled: v.voz_enabled,
             voz_quando: v.voz_quando,
+            operator_enabled: v.operator_enabled,
+            operator_model: v.operator_model,
+            operator_tool_ids: v.operator_tool_ids,
             pipeline_ids: v.pipeline_ids,
             knowledge_source_ids: v.knowledge_source_ids,
             skill_names: v.skill_names,
@@ -433,7 +433,7 @@ export function criarFerramentasEscritaAgentes(auth: McpAuthResult): AdminToolDe
 
         if (!error && data) {
           void audit({
-            action: "ai_agent_version.created",
+            action: "ai_agent.version_created",
             actorUserId: null,
             actorApiTokenId: ctx.apiTokenId,
             organizationId: ctx.organizationId,
@@ -516,7 +516,7 @@ export function criarFerramentasEscritaAgentes(auth: McpAuthResult): AdminToolDe
       if (error || !data) throw new Error("Não foi possível atualizar o rascunho da versão.");
 
       void audit({
-        action: "ai_agent_version.updated",
+        action: "ai_agent.version_updated",
         actorUserId: null,
         actorApiTokenId: ctx.apiTokenId,
         organizationId: ctx.organizationId,

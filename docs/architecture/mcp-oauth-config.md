@@ -41,3 +41,12 @@ Não há ferramentas administrativas nesta etapa. A futura descoberta externa
 deve exigir a mesma prova e o escopo exato verificados por
 `exigeEscopoDoTokenDeIntegracao` na execução. Não há transferência de conversa
 entre humano e IA neste fluxo de autorização.
+
+## Evidências visuais
+
+As capturas de tela da interface de consentimento OAuth produzidas pela suíte E2E
+(`tests/e2e/mcp-oauth-chatgpt.spec.ts`) ficam versionadas em `evidence/mcp-oauth-chatgpt/`:
+
+- `evidence/mcp-oauth-chatgpt/07-quatro-permissoes-desktop.png` — exibição das quatro permissões no desktop, com opções administrativas desmarcadas por padrão.
+- `evidence/mcp-oauth-chatgpt/08-troca-org-e-mobile-390.png` — troca de organização e layout responsivo em largura `390px`.
+- `evidence/mcp-oauth-chatgpt/09-cliente-antigo-sem-scope.png` — compatibilidade com cliente OAuth antigo sem escopos explícitos.

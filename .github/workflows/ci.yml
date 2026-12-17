@@ -824,6 +824,8 @@ jobs:
         # consultas/hora por IP — o executor próprio é um IP só.
         env:
           GH_TOKEN: ${{ github.token }}
+          CONFERENCIA_KIT_RELEASE: v1.137.0
+          CONFERENCIA_KIT_ORIGEM: https://github.com/melgarafael/DeskcommCRM.git
         run: pnpm test:db
 
       # O `update.sh` do cliente roda sobre um banco COM DADOS, e nenhum gate

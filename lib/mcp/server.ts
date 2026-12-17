@@ -16,6 +16,7 @@ import type { ModuloOpcional } from "@/lib/instalacao/modulos";
 import type { CapacidadeDaOrganizacao } from "@/lib/organizacao/capacidades";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { auditMcpToolCall } from "./audit";
+import { createAdminTools, exigirAutorizacaoAdministrativa } from "./admin";
 import { McpAuthError, ensureRole, ensureScope, type McpAuthResult } from "./auth";
 import { recusaDaChamada, rotuloDaRecusa } from "./desfecho-da-chamada";
 import { verificarTetoMcp } from "./rate-limit";
@@ -109,6 +110,7 @@ export function createMcpServer(
           actor: auth.actor,
           apiTokenId: auth.apiTokenId,
           tokenScopes: auth.scopes,
+          configAutorizada: auth.configAutorizada,
           requestId,
           supabase,
         };
@@ -181,6 +183,88 @@ export function createMcpServer(
           await auditMcpToolCall({
             ctx,
             toolName: tool.name,
+            args: argsAudit,
+            durationMs,
+            success: false,
+            errorMessage: message,
+          });
+
+          return {
+            isError: true,
+            content: [{ type: "text", text: message }],
+          };
+        }
+      },
+    );
+  }
+
+  for (const adminTool of createAdminTools(auth)) {
+    server.registerTool(
+      adminTool.name,
+      {
+        description: adminTool.description,
+        inputSchema: adminTool.inputSchema,
+        annotations: {
+          readOnlyHint: adminTool.category === "read",
+          destructiveHint: false,
+          openWorldHint: false,
+        },
+      },
+      async (rawArgs) => {
+        const startedAt = Date.now();
+        const higiene = higienizarUuidsDeAterro(
+          adminTool.inputSchema as Record<string, z.ZodTypeAny>,
+          (rawArgs ?? {}) as Record<string, unknown>,
+        );
+        const args = higiene.limpos;
+        const argsAudit = adminTool.redigirParaAuditoria
+          ? adminTool.redigirParaAuditoria(args)
+          : { fields: Object.keys(args) };
+        const ctx: McpContext = {
+          ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+          organizationId: auth.organizationId,
+          role: auth.role,
+          actor: auth.actor,
+          apiTokenId: auth.apiTokenId,
+          tokenScopes: auth.scopes,
+          configAutorizada: auth.configAutorizada,
+          requestId,
+          supabase,
+        };
+
+        try {
+          await verificarTetoMcp(auth, adminTool.category);
+          exigirAutorizacaoAdministrativa(
+            ctx,
+            auth,
+            adminTool.requiresScope,
+            adminTool.additionalScope,
+          );
+
+          const result = await adminTool.handler(args as never, ctx);
+          const durationMs = Date.now() - startedAt;
+
+          await auditMcpToolCall({
+            ctx,
+            toolName: adminTool.name,
+            args: argsAudit,
+            durationMs,
+            success: true,
+            resultSummary: summarizeResult(result),
+            resultBytes: tamanhoDoResultado(result),
+          });
+
+          return {
+            content: [{ type: "text", text: JSON.stringify(result) }],
+            structuredContent: result as Record<string, unknown>,
+          };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "unknown_error";
+          const durationMs = Date.now() - startedAt;
+
+          await auditMcpToolCall({
+            ctx,
+            toolName: adminTool.name,
             args: argsAudit,
             durationMs,
             success: false,

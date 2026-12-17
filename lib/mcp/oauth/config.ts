@@ -16,7 +16,8 @@
  */
 import { env } from "@/lib/env";
 
-export const ESCOPOS_MCP = ["mcp:read", "mcp:write"] as const;
+export const OPERACIONAIS = ["mcp:read", "mcp:write"] as const;
+export const ESCOPOS_MCP = [...OPERACIONAIS, "config:read", "config:write"] as const;
 export type EscopoMcp = (typeof ESCOPOS_MCP)[number];
 
 /** Prazos, em segundos. */
@@ -58,21 +59,18 @@ export function enderecosOAuth(origem: string = origemPublica()): EnderecosOAuth
   };
 }
 
-/**
- * `scope` do pedido (lista separada por espaço) → escopos do MCP que ele cita.
- * Escopo desconhecido é ignorado, não recusado: clientes pedem `openid` ou
- * `offline_access` por hábito, e recusar por isso só tranca quem conecta.
- * Pedido vazio = "o que a pessoa escolher na tela".
- */
-export function escoposPedidos(scope: string | null | undefined): EscopoMcp[] {
-  if (!scope) return [];
-  const pedidos = new Set(scope.split(/\s+/).filter(Boolean));
-  return ESCOPOS_MCP.filter((e) => pedidos.has(e));
+/** null = ausente. Lista vazia = pedido inválido, nunca usar o padrão. */
+export function escoposPedidos(scope: string | null | undefined): EscopoMcp[] | null {
+  if (scope == null) return null;
+  const pedidos = new Set(scope.trim().split(/\s+/));
+  const conhecidos = ESCOPOS_MCP.filter((e) => pedidos.has(e));
+  return conhecidos.length === pedidos.size ? conhecidos : [];
 }
 
-/** Escrita é oferecida quando o cliente a pediu — ou não pediu nada específico. */
-export function escritaOferecida(pedidos: readonly EscopoMcp[]): boolean {
-  return pedidos.length === 0 || pedidos.includes("mcp:write");
+/** Clientes antigos incluem estes auxiliares na autorização. Nunca são permissões. */
+export function escoposOferecidos(scope?: string): EscopoMcp[] {
+  const filtrado = scope?.split(/\s+/).filter(s => s !== "openid" && s !== "offline_access").join(" ");
+  return escoposPedidos(filtrado) ?? [...OPERACIONAIS];
 }
 
 /** O recurso pedido (RFC 8707) é este MCP? Ausente vale: o recurso é implícito. */

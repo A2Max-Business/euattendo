@@ -6,7 +6,7 @@
  * recurso (RFC 9728), dali ao servidor de autorização (RFC 8414), registra-se
  * (RFC 7591) e abre a tela de consentimento.
  */
-import { ESCOPOS_MCP, type EnderecosOAuth } from "./config";
+import { ESCOPOS_MCP, OPERACIONAIS, type EnderecosOAuth } from "./config";
 
 export const METODOS_DE_AUTENTICACAO = ["none", "client_secret_post", "client_secret_basic"] as const;
 
@@ -45,7 +45,7 @@ export function metadadosDoServidor(e: EnderecosOAuth) {
 export function desafioBearer(e: EnderecosOAuth, tokenApresentado: boolean): string {
   const partes = [
     `resource_metadata="${e.metadadosDoRecurso}"`,
-    `scope="${ESCOPOS_MCP.join(" ")}"`,
+    `scope="${OPERACIONAIS.join(" ")}"`,
   ];
   if (tokenApresentado) partes.push(`error="invalid_token"`);
   return `Bearer ${partes.join(", ")}`;

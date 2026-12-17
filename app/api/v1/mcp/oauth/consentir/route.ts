@@ -24,8 +24,9 @@ import { audit } from "@/lib/audit";
 import { requireRole } from "@/lib/auth/require-role";
 import { traduzir } from "@/lib/i18n/dicionario";
 import { logger } from "@/lib/logger";
+import { conferirConsentimento, nomeDoCookie } from "@/lib/mcp/oauth/consentimento";
 import { buscarCliente } from "@/lib/mcp/oauth/clientes";
-import { enderecosOAuth, escoposPedidos, escritaOferecida, PRAZOS, recursoConfere, type EscopoMcp } from "@/lib/mcp/oauth/config";
+import { enderecosOAuth, escoposOferecidos, PRAZOS, recursoConfere, type EscopoMcp } from "@/lib/mcp/oauth/config";
 import { consentimentoSchema } from "@/lib/mcp/oauth/esquemas";
 import { oauthMcpLimitado } from "@/lib/mcp/oauth/limites";
 import { urlDeVoltaComCodigo, urlDeVoltaComErro } from "@/lib/mcp/oauth/respostas";
@@ -56,7 +57,7 @@ export async function POST(req: NextRequest): Promise<Response> {
 
   const authz = await requireRole("admin", { requestId, resource: "mcp_oauth", organizationId: c.organization_id });
   if (!authz.ok) return authz.response;
-  const { user } = authz;
+  const { user, org } = authz;
   const t = (texto: string) => traduzir(texto, user.idioma);
   if (user.support) {
     return fail("forbidden", t("Durante um acompanhamento de suporte não é possível conectar aplicativos."), 403, { requestId });
@@ -77,27 +78,32 @@ export async function POST(req: NextRequest): Promise<Response> {
 
   const auditoriaBase = {
     actorUserId: user.id,
-    organizationId: c.organization_id,
+    organizationId: org.orgId,
     resourceType: "mcp_oauth_cliente",
     resourceId: cliente.id,
     requestId,
   };
   const redirectHost = new URL(c.redirect_uri).host;
 
+  const oferecidos = escoposOferecidos(c.scope);
+  const escopos: EscopoMcp[] = c.escopos ?? (c.acesso === "leitura_e_escrita" ? ["mcp:read", "mcp:write"] : ["mcp:read"]);
+  if (c.decisao === "permitir" && !escopos.every(e => oferecidos.includes(e))) {
+    return fail("validation_failed", t("O aplicativo não pediu essas permissões."), 400, { requestId });
+  }
+  const resumo = conferirConsentimento(c, req.cookies.get(nomeDoCookie(c.pedido_id))?.value);
+  const invalido = () => fail("validation_failed", t("Pedido inválido ou expirado. Reconecte pelo aplicativo."), 400, { requestId });
+  if (!resumo) return invalido();
+  // A decisão consome o pedido antes de qualquer efeito, inclusive no cancelamento.
+  const uso = await admin.rpc("fn_mcp_oauth_consumir_consentimento", { p_resumo: resumo });
+  if (uso.error || uso.data !== true) return invalido();
   if (c.decisao === "negar") {
     await audit({ ...auditoriaBase, action: "mcp_oauth.negado", metadata: { client_name: cliente.nome, redirect_host: redirectHost } });
     return ok({ redirect_to: urlDeVoltaComErro(c.redirect_uri, "access_denied", c.state, e.issuer) }, { requestId });
   }
 
-  const pedidos = escoposPedidos(c.scope);
-  if (c.acesso === "leitura_e_escrita" && !escritaOferecida(pedidos)) {
-    return fail("validation_failed", t("O aplicativo não pediu permissão para alterar dados."), 400, { requestId });
-  }
-  const escopos: EscopoMcp[] = c.acesso === "leitura_e_escrita" ? ["mcp:read", "mcp:write"] : ["mcp:read"];
-
   const codigo = novoCodigo();
   const { error } = await admin.from("mcp_oauth_codigos").insert({
-    organization_id: c.organization_id,
+    organization_id: org.orgId,
     cliente_id: cliente.id,
     user_id: user.id,
     codigo_hash: byteaDoHash(codigo),

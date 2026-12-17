@@ -26,6 +26,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 
+import { createClient } from "@supabase/supabase-js";
 import { expect, test, type Page } from "./helpers/test";
 
 import { lerCreds, loginComoAdmin, type CredsE2E } from "./helpers/login-admin";
@@ -63,7 +64,7 @@ async function registrar(nome: string): Promise<string> {
   return corpo.client_id;
 }
 
-function urlDeAutorizacao(clientId: string, challenge: string, state: string, scope = "mcp:read mcp:write"): string {
+function urlDeAutorizacao(clientId: string, challenge: string, state: string, scope: string | null = "mcp:read mcp:write"): string {
   const q = new URLSearchParams({
     response_type: "code",
     client_id: clientId,
@@ -71,9 +72,9 @@ function urlDeAutorizacao(clientId: string, challenge: string, state: string, sc
     code_challenge: challenge,
     code_challenge_method: "S256",
     state,
-    scope,
     resource: `${APP_URL}/api/mcp`,
   });
+  if (scope !== null) q.set("scope", scope);
   return `${APP_URL}/api/mcp/oauth/authorize?${q.toString()}`;
 }
 
@@ -195,10 +196,10 @@ test.describe("OAuth do MCP: o aplicativo conecta sem colar token", () => {
     const cartao = await telaDeConsentimento(page);
     await expect(page.getByTestId("consentimento-nome")).toHaveText("ChatGPT (prova)");
     await expect(page.getByTestId("consentimento-host")).toContainText(new URL(redirectUri).host);
-    await expect(cartao.getByRole("radio", { name: /Ler e alterar/ })).toBeChecked();
+    await expect(cartao.getByRole("checkbox", { name: /Escrita operacional/ })).toBeChecked();
     // mcp:write libera ferramentas que ENVIAM ao cliente: a tela tem de dizer.
     await expect(page.getByTestId("consentimento-envio")).toContainText("enviar mensagens de WhatsApp e materiais");
-    await expect(cartao.getByRole("radio", { name: /Somente ler/ })).not.toBeChecked();
+    await expect(cartao.getByRole("checkbox", { name: /Leitura operacional/ })).toBeChecked();
     const caixa = await cartao.boundingBox();
     expect(caixa!.width, "o cartão cabe na tela").toBeLessThanOrEqual(page.viewportSize()!.width);
     await page.screenshot({ path: join(EVIDENCIA, "01-consentimento.png"), fullPage: true });
@@ -284,7 +285,7 @@ test.describe("OAuth do MCP: o aplicativo conecta sem colar token", () => {
     const b = pkce();
     await page.goto(urlDeAutorizacao(clientId, b.challenge, "st-ler"));
     const cartao = await telaDeConsentimento(page);
-    await cartao.getByRole("radio", { name: /Somente ler/ }).check();
+    await cartao.getByRole("checkbox", { name: /Escrita operacional/ }).uncheck();
     await page.screenshot({ path: join(EVIDENCIA, "05-consentimento-somente-ler.png"), fullPage: true });
     const volta = await permitirEVoltar(page);
     const codigo = volta.get("code")!;
@@ -310,7 +311,7 @@ test.describe("OAuth do MCP: o aplicativo conecta sem colar token", () => {
     const c = pkce();
     await page.goto(urlDeAutorizacao(clientId, c.challenge, "st-ler-2"));
     const cartao2 = await telaDeConsentimento(page);
-    await cartao2.getByRole("radio", { name: /Somente ler/ }).check();
+    await cartao2.getByRole("checkbox", { name: /Escrita operacional/ }).uncheck();
     const volta2 = await permitirEVoltar(page);
     const leitura = await token({
       grant_type: "authorization_code",
@@ -346,5 +347,120 @@ test.describe("OAuth do MCP: o aplicativo conecta sem colar token", () => {
     expect(page.url()).toContain("/api/mcp/oauth/authorize");
     await expect(page.getByRole("heading", { name: "Não foi possível continuar a conexão" })).toBeVisible();
     await page.screenshot({ path: join(EVIDENCIA, "06-redirect-nao-registrado.png") });
+  });
+
+  test("quatro permissões, administrativas desmarcadas, avisos, troca de empresa, mobile e autorização administrativa", async ({
+    page,
+  }) => {
+    const clientId = await registrar("Painel Admin MCP (prova)");
+    const adminSb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: listaUsers } = await adminSb.auth.admin.listUsers();
+    const adminUser = listaUsers.users.find((u) => u.email === creds.users.admin!.email);
+    expect(adminUser, "admin do seed E2E não encontrado").toBeTruthy();
+
+    const slugTemp = `e2e-filial-${randomBytes(4).toString("hex")}`;
+    const { data: orgTemp, error: orgErr } = await adminSb
+      .from("organizations")
+      .insert({ slug: slugTemp, legal_name: "Filial Homologacao Ltda", display_name: "Filial Homologacao" })
+      .select("id")
+      .single();
+    expect(orgErr, orgErr?.message).toBeNull();
+    const { error: uoErr } = await adminSb
+      .from("user_organizations")
+      .insert({ user_id: adminUser!.id, organization_id: orgTemp!.id, role: "admin", accepted_at: new Date().toISOString() });
+    expect(uoErr, uoErr?.message).toBeNull();
+
+    try {
+      await loginComoAdmin(page, creds);
+      const a = pkce();
+      await page.goto(urlDeAutorizacao(clientId, a.challenge, "st-admin-4", "mcp:read mcp:write config:read config:write"));
+      const cartao = await telaDeConsentimento(page);
+
+      const cbLeituraOp = cartao.getByRole("checkbox", { name: /Leitura operacional/ });
+      const cbEscritaOp = cartao.getByRole("checkbox", { name: /Escrita operacional/ });
+      const cbLeituraAdm = cartao.getByRole("checkbox", { name: /Leitura administrativa/ });
+      const cbEscritaAdm = cartao.getByRole("checkbox", { name: /Escrita administrativa/ });
+
+      await expect(cbLeituraOp).toBeChecked();
+      await expect(cbEscritaOp).toBeChecked();
+      await expect(cbLeituraAdm).not.toBeChecked();
+      await expect(cbEscritaAdm).not.toBeChecked();
+      await expect(page.getByTestId("consentimento-envio")).toContainText("enviar mensagens de WhatsApp e materiais");
+      await expect(cartao).toContainText("afetar toda a equipe e o atendimento aos clientes");
+      await page.screenshot({ path: join(EVIDENCIA, "07-quatro-permissoes-desktop.png"), fullPage: true });
+
+      // Troca de organização limpa permissões administrativas marcadas
+      await cbEscritaAdm.check();
+      await expect(cbEscritaAdm).toBeChecked();
+      await cartao.getByRole("radio", { name: "Filial Homologacao" }).check();
+      await expect(cbEscritaAdm).not.toBeChecked();
+      await expect(cbLeituraAdm).not.toBeChecked();
+
+      // Responsividade mobile (390x844) com as 4 permissões e troca de organização
+      await cbLeituraAdm.check();
+      await cbEscritaAdm.check();
+      await page.setViewportSize({ width: 390, height: 844 });
+      const caixaMobile = await cartao.boundingBox();
+      expect(caixaMobile!.width, "cartão cabe na largura mobile 390px").toBeLessThanOrEqual(390);
+      const overflowX = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+      expect(overflowX, "sem overflow horizontal no mobile").toBe(false);
+      await page.screenshot({ path: join(EVIDENCIA, "08-troca-org-e-mobile-390.png"), fullPage: true });
+
+      // Autorizar com as 4 permissões e conferir token emitido
+      await page.setViewportSize({ width: 1280, height: 720 });
+      const volta = await permitirEVoltar(page);
+      expect(volta.get("state")).toBe("st-admin-4");
+      const emitido = await token({
+        grant_type: "authorization_code",
+        code: volta.get("code")!,
+        redirect_uri: redirectUri,
+        code_verifier: a.verifier,
+        client_id: clientId,
+        resource: `${APP_URL}/api/mcp`,
+      });
+      expect(emitido.status, JSON.stringify(emitido.corpo)).toBe(200);
+      expect(emitido.corpo.scope).toBe("mcp:read mcp:write config:read config:write");
+      expect((await listarFerramentas(emitido.corpo.access_token as string)).status).toBe(200);
+
+      // Revoga para limpar
+      const rev = await fetch(`${APP_URL}/api/mcp/oauth/revoke`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: emitido.corpo.refresh_token as string, client_id: clientId }).toString(),
+      });
+      expect(rev.status).toBe(200);
+      expect((await listarFerramentas(emitido.corpo.access_token as string)).status).toBe(401);
+    } finally {
+      await adminSb.from("organizations").delete().eq("id", orgTemp!.id);
+    }
+  });
+
+  test("compatibilidade com clientes antigos: sem scope e com openid/offline_access", async ({ page }) => {
+    await loginComoAdmin(page, creds);
+    const clientId = await registrar("Cliente Legado (prova)");
+
+    const a = pkce();
+    await page.goto(urlDeAutorizacao(clientId, a.challenge, "st-legado-sem-scope", null));
+    const cartao = await telaDeConsentimento(page);
+    await expect(cartao.getByRole("checkbox", { name: /Leitura operacional/ })).toBeChecked();
+    await expect(cartao.getByRole("checkbox", { name: /Escrita operacional/ })).toBeChecked();
+    await expect(cartao.getByRole("checkbox", { name: /administrativa/ })).toHaveCount(0);
+    await page.screenshot({ path: join(EVIDENCIA, "09-cliente-antigo-sem-scope.png"), fullPage: true });
+    ultimaVolta = null;
+    await page.getByRole("button", { name: "Cancelar", exact: true }).click();
+    await page.waitForURL((u) => u.href.startsWith(redirectUri), { timeout: 30_000 });
+    expect(ultimaVolta!.get("error")).toBe("access_denied");
+
+    const b = pkce();
+    await page.goto(urlDeAutorizacao(clientId, b.challenge, "st-legado-oidc", "openid offline_access mcp:read"));
+    const cartao2 = await telaDeConsentimento(page);
+    await expect(cartao2.getByRole("checkbox", { name: /Leitura operacional/ })).toBeChecked();
+    await expect(cartao2.getByRole("checkbox")).toHaveCount(1);
+    ultimaVolta = null;
+    await page.getByRole("button", { name: "Cancelar", exact: true }).click();
+    await page.waitForURL((u) => u.href.startsWith(redirectUri), { timeout: 30_000 });
+    expect(ultimaVolta!.get("error")).toBe("access_denied");
   });
 });

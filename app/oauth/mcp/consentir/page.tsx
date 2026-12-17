@@ -1,12 +1,14 @@
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { Card } from "@/components/ui/card";
 import { loadAuthUser } from "@/lib/auth/server";
 import { traduzir } from "@/lib/i18n/dicionario";
 import { IdiomaProvider } from "@/lib/i18n/IdiomaProvider";
+import { conferirConsentimento, nomeDoCookie } from "@/lib/mcp/oauth/consentimento";
 import { buscarCliente } from "@/lib/mcp/oauth/clientes";
-import { enderecosOAuth, escoposPedidos, escritaOferecida, recursoConfere } from "@/lib/mcp/oauth/config";
-import { pedidoDeAutorizacaoSchema } from "@/lib/mcp/oauth/esquemas";
+import { enderecosOAuth, escoposOferecidos, recursoConfere } from "@/lib/mcp/oauth/config";
+import { pedidoVinculadoSchema } from "@/lib/mcp/oauth/esquemas";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 import { FormularioDeConsentimento } from "./FormularioDeConsentimento";
@@ -38,6 +40,7 @@ export default async function ConsentirPage({
   const params: Record<string, string> = {};
   for (const [k, v] of Object.entries(brutos)) if (typeof v === "string") params[k] = v;
 
+  if (Object.values(brutos).some(Array.isArray)) params.pedido_id = "";
   const user = await loadAuthUser();
   if (!user) {
     redirect(`/login?next=${encodeURIComponent(`/oauth/mcp/consentir?${new URLSearchParams(params).toString()}`)}`);
@@ -45,10 +48,14 @@ export default async function ConsentirPage({
   const idioma = user.idioma;
   const t = (texto: string) => traduzir(texto, idioma);
 
-  const pedido = pedidoDeAutorizacaoSchema.safeParse(params);
-  const cliente = pedido.success ? await buscarCliente(createAdminClient(), pedido.data.client_id) : null;
+  const pedido = pedidoVinculadoSchema.safeParse(params);
+  const vinculado = pedido.success && conferirConsentimento(
+    pedido.data, (await cookies()).get(nomeDoCookie(pedido.data.pedido_id))?.value,
+  );
+  const cliente = pedido.success && vinculado ? await buscarCliente(createAdminClient(), pedido.data.client_id) : null;
   const valido =
     pedido.success &&
+    escoposOferecidos(pedido.data.scope).length > 0 &&
     cliente !== null &&
     cliente.redirect_uris.includes(pedido.data.redirect_uri) &&
     recursoConfere(pedido.data.resource, enderecosOAuth().recurso);
@@ -77,11 +84,12 @@ export default async function ConsentirPage({
             </>
           ) : (
             <FormularioDeConsentimento
+              key={pedido.data.pedido_id}
               pedido={pedido.data}
               nomeDoAplicativo={cliente.nome}
               hostDeVolta={new URL(pedido.data.redirect_uri).host}
               organizacoes={organizacoes}
-              escritaOferecida={escritaOferecida(escoposPedidos(pedido.data.scope))}
+              oferecidos={escoposOferecidos(pedido.data.scope)}
               email={user.email}
             />
           )}

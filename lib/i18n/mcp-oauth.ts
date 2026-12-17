@@ -4,6 +4,15 @@
  * tela de API Tokens. A chave é o português, como no resto do dicionário.
  */
 export const TEXTOS_MCP_OAUTH = {
+  "Pedido inválido ou expirado. Reconecte pelo aplicativo.": { es: "Solicitud no válida o caducada. Vuelve a conectar desde la aplicación." },
+  "Leitura operacional": { es: "Lectura operativa" },
+  "Escrita operacional": { es: "Escritura operativa" },
+  "Leitura administrativa": { es: "Lectura administrativa" },
+  "Escrita administrativa": { es: "Escritura administrativa" },
+  "Consultar configurações da empresa, como agentes e funis.": { es: "Consultar la configuración de la empresa, como agentes y embudos." },
+  "Alterar configurações da empresa. Isso pode afetar toda a equipe e o atendimento aos clientes.": { es: "Cambiar la configuración de la empresa. Esto puede afectar a todo el equipo y la atención a los clientes." },
+  "O aplicativo não pediu essas permissões.": { es: "La aplicación no solicitó estos permisos." },
+  "Criar e alterar contatos, negócios, agenda, tarefas e automações.": { es: "Crear y modificar contactos, negocios, agenda, tareas y automatizaciones." },
   "Não foi possível continuar a conexão": { es: "No se pudo continuar la conexión" },
   "O pedido de conexão está incompleto ou expirou. Volte ao aplicativo e tente conectar de novo.": {
     es: "La solicitud de conexión está incompleta o expiró. Vuelve a la aplicación e intenta conectar de nuevo.",

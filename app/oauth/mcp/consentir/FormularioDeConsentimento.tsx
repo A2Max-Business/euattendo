@@ -4,21 +4,20 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n/IdiomaProvider";
+import type { EscopoMcp } from "@/lib/mcp/oauth/config";
 import type { PedidoDeAutorizacao } from "@/lib/mcp/oauth/esquemas";
 
 interface Props {
-  pedido: PedidoDeAutorizacao;
+  pedido: PedidoDeAutorizacao & { pedido_id: string };
   nomeDoAplicativo: string;
   hostDeVolta: string;
   organizacoes: { id: string; nome: string }[];
-  escritaOferecida: boolean;
+  oferecidos: EscopoMcp[];
   email: string;
 }
 
-type Acesso = "leitura" | "leitura_e_escrita";
-
 /**
- * A decisão: qual empresa, ler ou ler e alterar, permitir ou cancelar. O POST
+ * A decisão inclui a empresa e cada permissão selecionada. O POST
  * devolve o endereço de volta do aplicativo (com o código, ou com
  * `access_denied`) e a tela navega até ele.
  */
@@ -27,12 +26,18 @@ export function FormularioDeConsentimento({
   nomeDoAplicativo,
   hostDeVolta,
   organizacoes,
-  escritaOferecida,
+  oferecidos,
   email,
 }: Props) {
   const t = useT();
   const [organizacao, setOrganizacao] = useState(organizacoes[0]!.id);
-  const [acesso, setAcesso] = useState<Acesso>(escritaOferecida ? "leitura_e_escrita" : "leitura");
+  const [escopos, setEscopos] = useState(() => oferecidos.filter(e => e.startsWith("mcp:")));
+  const permissoes = {
+    "mcp:read": [t("Leitura operacional"), t("Consultar contatos, conversas, negócios e relatórios.")],
+    "mcp:write": [t("Escrita operacional"), t("Criar e alterar contatos, negócios, agenda, tarefas e automações.")],
+    "config:read": [t("Leitura administrativa"), t("Consultar configurações da empresa, como agentes e funis.")],
+    "config:write": [t("Escrita administrativa"), t("Alterar configurações da empresa. Isso pode afetar toda a equipe e o atendimento aos clientes.")],
+  } as const;
   const [enviando, setEnviando] = useState<"permitir" | "negar" | null>(null);
   const [erro, setErro] = useState<string | null>(null);
 
@@ -43,7 +48,7 @@ export function FormularioDeConsentimento({
       const resp = await fetch("/api/v1/mcp/oauth/consentir", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...pedido, organization_id: organizacao, acesso, decisao }),
+        body: JSON.stringify({ ...pedido, organization_id: organizacao, escopos, decisao }),
       });
       const corpo = (await resp.json().catch(() => null)) as
         | { data?: { redirect_to?: string }; error?: { message?: string } }
@@ -85,7 +90,7 @@ export function FormularioDeConsentimento({
                 name="organizacao"
                 value={o.id}
                 checked={organizacao === o.id}
-                onChange={() => setOrganizacao(o.id)}
+                onChange={() => { setOrganizacao(o.id); setEscopos(escopos.filter(e => e.startsWith("mcp:"))); }}
               />
               {o.nome}
             </label>
@@ -99,41 +104,29 @@ export function FormularioDeConsentimento({
 
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">{t("O que o aplicativo poderá fazer")}</legend>
-        <label className="flex items-start gap-2 text-sm">
-          <input
-            type="radio"
-            name="acesso"
-            value="leitura"
-            checked={acesso === "leitura"}
-            onChange={() => setAcesso("leitura")}
-            className="mt-1"
-          />
-          <span>
-            <strong>{t("Somente ler")}</strong>
-            <span className="block text-muted-foreground">{t("Consultar contatos, conversas, negócios e relatórios.")}</span>
-          </span>
-        </label>
-        {escritaOferecida ? (
-          <label className="flex items-start gap-2 text-sm">
+        {oferecidos.map(e => (
+          <label key={e} className="flex items-start gap-2 text-sm">
             <input
-              type="radio"
-              name="acesso"
-              value="leitura_e_escrita"
-              checked={acesso === "leitura_e_escrita"}
-              onChange={() => setAcesso("leitura_e_escrita")}
+              type="checkbox"
+              value={e}
+              checked={escopos.includes(e)}
+              onChange={() => setEscopos(atuais => atuais.includes(e)
+                ? atuais.filter(s => s !== e) : [...atuais, e])}
               className="mt-1"
             />
             <span>
-              <strong>{t("Ler e alterar")}</strong>
-              <span className="block text-muted-foreground">
-                {t("Também criar e alterar contatos, negócios, agenda, tarefas e automações, como um administrador.")}
+              <strong>{permissoes[e][0]}</strong>
+              <span className={e === "config:write" ? "block font-medium" : "block text-muted-foreground"}>
+                {permissoes[e][1]}
               </span>
-              <span className="block font-medium" data-testid="consentimento-envio">
-                {t("E enviar mensagens de WhatsApp e materiais diretamente aos seus clientes, em nome da empresa.")}
-              </span>
+              {e === "mcp:write" && (
+                <span className="block font-medium" data-testid="consentimento-envio">
+                  {t("E enviar mensagens de WhatsApp e materiais diretamente aos seus clientes, em nome da empresa.")}
+                </span>
+              )}
             </span>
           </label>
-        ) : null}
+        ))}
       </fieldset>
 
       <p className="text-xs text-muted-foreground">
@@ -147,7 +140,7 @@ export function FormularioDeConsentimento({
       ) : null}
 
       <div className="flex gap-3">
-        <Button className="flex-1" disabled={enviando !== null} onClick={() => decidir("permitir")}>
+        <Button className="flex-1" disabled={enviando !== null || !escopos.length} onClick={() => decidir("permitir")}>
           {enviando === "permitir" ? t("Autorizando…") : t("Permitir")}
         </Button>
         <Button variant="outline" className="flex-1" disabled={enviando !== null} onClick={() => decidir("negar")}>

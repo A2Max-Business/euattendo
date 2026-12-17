@@ -27,6 +27,9 @@ import { motivoDoErro, sql } from "./psql-transporte";
 
 const TABELAS = ["mcp_oauth_clientes", "mcp_oauth_codigos", "mcp_oauth_concessoes"] as const;
 const FUNCOES = [
+  "fn_mcp_oauth_iniciar_consentimento(bytea)",
+  "fn_mcp_oauth_consumir_consentimento(bytea)",
+  "fn_mcp_oauth_config_autorizada(uuid, uuid, bytea)",
   "fn_mcp_oauth_ainda_admin(uuid, uuid)",
   "fn_mcp_oauth_desligar(uuid)",
   "fn_mcp_oauth_trocar_codigo(bytea, uuid, text, text, bytea, text, timestamptz, bytea, timestamptz, text)",
@@ -216,6 +219,62 @@ describe("troca do código (authorization_code + PKCE)", () => {
   });
 });
 
+describe("configuração administrativa", () => {
+  it("consome o pedido uma única vez e recusa expiração e adulteração", () => {
+    const iniciar = (id: string) => sql(`select public.fn_mcp_oauth_iniciar_consentimento(${h(id)});`);
+    const consumir = (id: string) => sql(`select public.fn_mcp_oauth_consumir_consentimento(${h(id)});`);
+    iniciar("consentimento");
+    expect(consumir("alterado")).toBe("f");
+    expect(consumir("consentimento")).toBe("t");
+    expect(consumir("consentimento")).toBe("f");
+    iniciar("expirado");
+    sql(`update private.mcp_oauth_consentimentos set expira_em = now() where resumo = ${h("expirado")};`);
+    expect(consumir("expirado")).toBe("f");
+    expect(erroSob("authenticated","select * from private.mcp_oauth_consentimentos", ADMIN_X)).toContain("permission denied");
+  });
+
+  it("confere os quatro escopos, audiência, expiração e revogação no acesso", () => {
+    novoCodigo("dco_quatro", { escopos: "{mcp:read,mcp:write,config:read,config:write}" });
+    const [,token,concessao] = trocar("dco_quatro","dsk_quatro","dsr_quatro").split("|");
+    const verifica = () => sql(`select public.fn_mcp_oauth_config_autorizada('${ORG_X}','${token}',${h("dsk_quatro")});`);
+    expect(verifica()).toBe("t");
+    expect(sql(`select scopes @> '["mcp:read","mcp:write","config:read","config:write","aud:mcp"]'::jsonb from public.api_tokens where id='${token}';`)).toBe("t");
+    sql(`update public.api_tokens set scopes=scopes-'aud:mcp' where id='${token}';`);
+    expect(verifica()).toBe("f");
+    sql(`update public.api_tokens set scopes=scopes || '["aud:mcp"]'::jsonb, expires_at=now() where id='${token}';`);
+    expect(verifica()).toBe("f");
+    sql(`update public.api_tokens set expires_at=now()+interval '1 hour' where id='${token}';`);
+    expect(verifica()).toBe("t");
+    sql(`select public.fn_mcp_oauth_desligar('${concessao}');`);
+    expect(verifica()).toBe("f");
+  });
+
+  it("as duas constraints recusam permissões desconhecidas", () => {
+    expect(() => novoCodigo("dco_invalido", {escopos:"{config:outro}"})).toThrow(/mcp_oauth_codigos_escopos_check/);
+    novoCodigo("dco_limite");
+    const [, , id] = trocar("dco_limite","dsk_limite","dsr_limite").split("|");
+    expect(() => sql(`update public.mcp_oauth_concessoes set escopos='{config:outro}' where id='${id}';`)).toThrow(/mcp_oauth_concessoes_escopos_check/);
+  });
+
+  it("isola a organização e mantém o consentimento como teto após redução", () => {
+    novoCodigo("dco_cfg", {escopos:"{mcp:read,config:read}"});
+    const [,token] = trocar("dco_cfg","dsk_cfg","dsr_cfg").split("|");
+    const verifica = (org:string) => sql(`select public.fn_mcp_oauth_config_autorizada('${org}','${token}',${h("dsk_cfg")});`);
+    expect(verifica(ORG_X)).toBe("t");
+    expect(verifica(ORG_Y)).toBe("f");
+    expect(renovar("dsr_cfg","dsr_cfg1","dsk_cfg1","'{config:write}'")).toBe("invalid_scope|");
+    expect(renovar("dsr_cfg","dsr_cfg1","dsk_cfg1","'{mcp:read}'")).toBe("ok|mcp:read");
+    expect(verifica(ORG_X)).toBe("f");
+    expect(renovar("dsr_cfg1","dsr_cfg2","dsk_cfg2")).toBe("ok|mcp:read config:read");
+  });
+
+  it("concessão antiga não ganha configuração", () => {
+    novoCodigo("dco_antigo");
+    trocar("dco_antigo","dsk_antigo","dsr_antigo");
+    expect(renovar("dsr_antigo","dsr_a1","dsk_a1","'{config:read}'")).toBe("invalid_scope|");
+  });
+});
+
 describe("renovação (refresh_token) com rotação", () => {
   it("rotaciona: o hash do token muda NA MESMA linha e o refresh velho morre", () => {
     novoCodigo("dco_ren");
@@ -277,10 +336,11 @@ describe("renovação (refresh_token) com rotação", () => {
     sql(`insert into auth.users (id, email) values ('${usuario}', 'dx9390@invariant.test') on conflict do nothing;
          insert into public.user_organizations (user_id, organization_id, role, accepted_at)
            values ('${usuario}', '${ORG_X}', 'admin', now()) on conflict do nothing;`);
-    novoCodigo("dco_rebaixado", { usuario });
+    novoCodigo("dco_rebaixado", { usuario, escopos: "{config:write}" });
     const [motivo, token] = trocar("dco_rebaixado", "dsk_t_reb", "dsr_reb").split("|");
     expect(motivo).toBe("ok");
     sql(`update public.user_organizations set role = 'agent' where user_id = '${usuario}' and organization_id = '${ORG_X}';`);
+    expect(sql(`select public.fn_mcp_oauth_config_autorizada('${ORG_X}','${token}',${h("dsk_t_reb")});`)).toBe("f");
     expect(renovar("dsr_reb", "dsr_reb2", "dsk_t_reb2")).toBe("invalid_grant|");
     expect(sql(`select revoked_at is not null from public.api_tokens where id = '${token}';`)).toBe("t");
   });

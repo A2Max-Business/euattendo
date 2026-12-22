@@ -40,6 +40,10 @@ export function metadadosDoServidor(e: EnderecosOAuth) {
 /**
  * O desafio do 401 do `/api/mcp` (RFC 9728 §5.1). Sem ele o cliente não sabe
  * que existe OAuth aqui: o ChatGPT mostra "não foi possível conectar".
+ * Anuncia todos os escopos suportados (`ESCOPOS_MCP`) em paridade com os
+ * documentos de descoberta; o consentimento explícito mantém escopos
+ * administrativos desmarcados por padrão e pedidos sem `scope` preservam o
+ * padrão operacional.
  * `invalid_token` só quando um token FOI apresentado (RFC 6750 §3.1).
  */
 export function desafioBearer(e: EnderecosOAuth, tokenApresentado: boolean): string {

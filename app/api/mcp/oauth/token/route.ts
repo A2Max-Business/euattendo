@@ -68,6 +68,10 @@ export async function POST(req: Request): Promise<Response> {
   const cliente = await autenticarCliente(admin, pedido, req.headers.get("authorization"));
   if (!cliente) return erroOAuth("invalid_client", "Client authentication failed.", 401, requestId);
 
+  const pedidos = escoposPedidos(corpo.scope);
+  if (pedidos?.length === 0 || (pedido.grant_type === "authorization_code" && pedidos !== null)) {
+    return erroOAuth("invalid_scope", "Invalid scope for this grant.", 400, requestId);
+  }
   const agora = Date.now();
   const acesso = novoAccessToken();
   const refresh = novoRefresh();
@@ -96,8 +100,7 @@ export async function POST(req: Request): Promise<Response> {
           p_prefixo: acesso.prefixo,
           p_token_expira_em: tokenExpiraEm,
           p_refresh_expira_em: refreshExpiraEm,
-          // Sem escopo do MCP no pedido = mantém o concedido.
-          p_escopos: escoposPedidos(pedido.scope).length ? escoposPedidos(pedido.scope) : null,
+          p_escopos: pedidos,
         });
 
   if (error) {
@@ -131,7 +134,7 @@ export async function POST(req: Request): Promise<Response> {
     resourceType: "mcp_oauth_concessao",
     resourceId: linha.concessao_id,
     requestId,
-    metadata: { client_name: cliente.nome, escopos, prefix: acesso.prefixo },
+    metadata: { client_name: cliente.nome, escopos },
   });
 
   return respostaOAuth(

@@ -21,8 +21,9 @@ import { randomUUID } from "node:crypto";
 import { comIdDaRequisicao } from "@/lib/api/wrappers";
 import { respostaDePonte } from "@/lib/auth/ponte-de-volta";
 import { marcaDaSaida } from "@/lib/branding/saida";
+import { iniciarConsentimento } from "@/lib/mcp/oauth/consentimento";
 import { buscarCliente } from "@/lib/mcp/oauth/clientes";
-import { enderecosOAuth, recursoConfere } from "@/lib/mcp/oauth/config";
+import { enderecosOAuth, escoposOferecidos, recursoConfere } from "@/lib/mcp/oauth/config";
 import { identidadeDoPedidoSchema, pedidoDeAutorizacaoSchema } from "@/lib/mcp/oauth/esquemas";
 import { oauthMcpLimitado } from "@/lib/mcp/oauth/limites";
 import { paginaDeErroOAuth } from "@/lib/mcp/oauth/pagina-de-erro";
@@ -38,12 +39,17 @@ export async function GET(req: Request): Promise<Response> {
     return paginaDeErroOAuth("Muitas tentativas. Espere alguns minutos e tente conectar de novo.", 429, requestId);
   }
 
-  const params = Object.fromEntries(new URL(req.url).searchParams);
+  const query = new URL(req.url).searchParams;
+  for (const campo of Object.keys(pedidoDeAutorizacaoSchema.shape)) {
+    if (query.getAll(campo).length > 1) return paginaDeErroOAuth("Pedido de conexão inválido.", 400, requestId);
+  }
+  const params = Object.fromEntries(query);
   const identidade = identidadeDoPedidoSchema.safeParse(params);
   if (!identidade.success) {
     return paginaDeErroOAuth("O pedido de conexão veio incompleto. Volte ao aplicativo e tente conectar de novo.", 400, requestId);
   }
-  const cliente = await buscarCliente(createAdminClient(), identidade.data.client_id);
+  const admin = createAdminClient();
+  const cliente = await buscarCliente(admin, identidade.data.client_id);
   if (!cliente || !cliente.redirect_uris.includes(identidade.data.redirect_uri)) {
     return paginaDeErroOAuth(
       "Este aplicativo não está registrado aqui, ou pediu para voltar a um endereço que não registrou. Remova a conexão no aplicativo e adicione de novo.",
@@ -70,14 +76,20 @@ export async function GET(req: Request): Promise<Response> {
     const naoSuportado = pedido.error.issues.some((i) => i.path[0] === "response_type");
     return voltaComErro(naoSuportado ? "unsupported_response_type" : "invalid_request");
   }
+  if (!escoposOferecidos(pedido.data.scope).length) return voltaComErro("invalid_scope");
   if (!recursoConfere(pedido.data.resource, e.recurso)) return voltaComErro("invalid_target");
 
   // Só os campos conferidos seguem — nada cru da query chega à tela.
-  const adiante = new URLSearchParams();
+  const vinculo = iniciarConsentimento(pedido.data);
+  const { error } = await admin.rpc("fn_mcp_oauth_iniciar_consentimento", { p_resumo: vinculo.resumo });
+  if (error) return paginaDeErroOAuth("Não foi possível iniciar a conexão.", 503, requestId);
+  const adiante = new URLSearchParams({ pedido_id: vinculo.id });
   for (const [k, v] of Object.entries(pedido.data)) if (v !== undefined) adiante.set(k, v);
   const marca = await marcaDaSaida(null);
-  return comIdDaRequisicao(
+  const ponte = comIdDaRequisicao(
     respostaDePonte(`/oauth/mcp/consentir?${adiante.toString()}`, marca.nome, "Abrindo a autorização…"),
     requestId,
   );
+  ponte.headers.append("Set-Cookie", vinculo.cookie);
+  return ponte;
 }

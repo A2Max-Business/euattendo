@@ -39,6 +39,7 @@ vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn() }));
 
 import { createAdminClient } from "@/lib/supabase/admin";
 
+import { exigeEscopoDoTokenDeIntegracao } from "./escopo-do-token";
 import { ApiTokenError, McpAuthError, resolveApiToken, validateBearerToken } from "./auth";
 
 const TOKEN_ID = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -463,5 +464,47 @@ describe("token da conexão OAuth (`aud:mcp`) só vale no `/api/mcp`", () => {
   it("token da tela, sem a marca, segue valendo fora do `/api/mcp`", async () => {
     armar(achou(linhaViva({ scopes: ["mcp:read", "role:admin"] })));
     await expect(resolveApiToken(PLAINTEXT)).resolves.toMatchObject({ id: TOKEN_ID });
+  });
+});
+
+describe("configuração OAuth na porta MCP", () => {
+  const acesso = ["aud:mcp","role:admin","config:write","mcp:read"];
+  function preparar(scopes: string[], permitido: boolean) {
+    const resposta = achou(linhaViva({scopes}));
+    const base = adminDeTokens(resposta, armar(resposta));
+    const rpc = vi.fn().mockResolvedValue({data:permitido,error:null});
+    vi.mocked(createAdminClient).mockReturnValue({...base,rpc} as never);
+    return rpc;
+  }
+  const autenticar = () => validateBearerToken("Bearer " + PLAINTEXT, {portaDoMcp:true});
+
+  it("revalida a cada requisição pelo hash e pela organização, inclusive após rebaixamento", async () => {
+    const rpc = preparar(acesso,true);
+    const auth = await autenticar();
+    expect(rpc).toHaveBeenCalledWith("fn_mcp_oauth_config_autorizada",{p_org:ORG_ID,p_token:TOKEN_ID,p_hash:HASH_ESPERADO});
+    const ctx = {...auth,tokenScopes:auth.scopes};
+    expect(() => exigeEscopoDoTokenDeIntegracao(ctx,"config:write")).not.toThrow();
+    expect(() => exigeEscopoDoTokenDeIntegracao(ctx,"config:read")).toThrow();
+    expect(() => exigeEscopoDoTokenDeIntegracao({...ctx,organizationId:"outra"},"config:write")).toThrow();
+    expect(() => exigeEscopoDoTokenDeIntegracao(JSON.parse(JSON.stringify(ctx)),"config:write")).toThrow();
+    rpc.mockResolvedValue({data:false,error:null});
+    expect((await autenticar()).scopes).not.toContain("config:write");
+    expect(rpc).toHaveBeenCalledTimes(2);
+  });
+
+  it("recusa erro da RPC sem expor a causa ao cliente", async () => {
+    const rpc = preparar(acesso,true);
+    rpc.mockResolvedValue({data:true,error:{message:"privado"}});
+    await expect(autenticar()).rejects.toThrow(/^Could not verify OAuth grant\.$/);
+  });
+
+  it("recusa agente interno, módulo, papel insuficiente e token sem audiência MCP", async () => {
+    expect(() => exigeEscopoDoTokenDeIntegracao({},"config:read")).toThrow();
+    for (const scopes of [[...acesso,"actor:ai_agent"],[...acesso,"actor:module:acme/loja"],
+      acesso.filter(s=>s!=="role:admin"), acesso.filter(s=>s!=="aud:mcp")]) {
+      const rpc = preparar(scopes,true);
+      expect((await autenticar()).scopes).not.toContain("config:write");
+      expect(rpc).not.toHaveBeenCalled();
+    }
   });
 });

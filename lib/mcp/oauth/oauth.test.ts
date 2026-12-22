@@ -6,8 +6,8 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { credenciaisBasic } from "./clientes";
-import { enderecosOAuth, escoposPedidos, escritaOferecida, recursoConfere } from "./config";
-import { pedidoDeAutorizacaoSchema, pedidoDeTokenSchema, redirectUriAceitavel } from "./esquemas";
+import { enderecosOAuth, escoposPedidos, escoposOferecidos, recursoConfere } from "./config";
+import { lerCorpoOAuth, pedidoDeAutorizacaoSchema, pedidoDeTokenSchema, redirectUriAceitavel } from "./esquemas";
 import { desafioBearer, metadadosDoRecurso, metadadosDoServidor } from "./metadados";
 import { urlDeVoltaComCodigo, urlDeVoltaComErro } from "./respostas";
 import { byteaDoHash, novoAccessToken, novoClientId, novoCodigo, novoRefresh, segredoConfere } from "./segredos";
@@ -20,7 +20,7 @@ describe("descoberta (RFC 9728 / RFC 8414)", () => {
     expect(metadadosDoRecurso(E)).toEqual({
       resource: "https://crm.exemplo.com/api/mcp",
       authorization_servers: ["https://crm.exemplo.com"],
-      scopes_supported: ["mcp:read", "mcp:write"],
+      scopes_supported: ["mcp:read", "mcp:write", "config:read", "config:write"],
       bearer_methods_supported: ["header"],
     });
   });
@@ -39,22 +39,34 @@ describe("descoberta (RFC 9728 / RFC 8414)", () => {
 
   it("o desafio do 401 aponta os metadados e só diz invalid_token quando houve token", () => {
     expect(desafioBearer(E, false)).toBe(
-      'Bearer resource_metadata="https://crm.exemplo.com/.well-known/oauth-protected-resource", scope="mcp:read mcp:write"',
+      'Bearer resource_metadata="https://crm.exemplo.com/.well-known/oauth-protected-resource", scope="mcp:read mcp:write config:read config:write"',
     );
-    expect(desafioBearer(E, true)).toContain('error="invalid_token"');
+    expect(desafioBearer(E, true)).toBe(
+      'Bearer resource_metadata="https://crm.exemplo.com/.well-known/oauth-protected-resource", scope="mcp:read mcp:write config:read config:write", error="invalid_token"',
+    );
   });
 });
 
 describe("escopos e recurso", () => {
-  it("só os escopos do MCP contam; desconhecidos são ignorados", () => {
-    expect(escoposPedidos("openid mcp:write offline_access mcp:read")).toEqual(["mcp:read", "mcp:write"]);
-    expect(escoposPedidos(undefined)).toEqual([]);
+  it("distingue ausência de escopos inválidos e reconhece os quatro", () => {
+    expect(escoposPedidos(undefined)).toBeNull();
+    expect(escoposPedidos("mcp:read extra")).toEqual([]);
+    expect(escoposPedidos("config:write mcp:read config:read mcp:write")).toEqual(["mcp:read","mcp:write","config:read","config:write"]);
   });
 
-  it("escrita é oferecida quando pedida ou quando nada específico foi pedido", () => {
-    expect(escritaOferecida([])).toBe(true);
-    expect(escritaOferecida(["mcp:read"])).toBe(false);
-    expect(escritaOferecida(["mcp:read", "mcp:write"])).toBe(true);
+  it("oferece apenas o pedido ou o padrão operacional legado", () => {
+    expect(escoposOferecidos()).toEqual(["mcp:read","mcp:write"]);
+    expect(escoposOferecidos("openid mcp:write offline_access mcp:read")).toEqual(["mcp:read","mcp:write"]);
+    expect(escoposOferecidos("config:write")).toEqual(["config:write"]);
+    expect(escoposOferecidos("openid")).toEqual([]);
+  });
+
+  it("scope repetido ou JSON de tipo errado nunca vira ausência", async () => {
+    const url = "https://crm.example/token";
+    expect(await lerCorpoOAuth(new Request(url, {method:"POST", body:"scope=mcp:read&scope=config:write"}))).toBeNull();
+    expect(await lerCorpoOAuth(new Request(url, {
+      method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({scope:null}),
+    }))).toBeNull();
   });
 
   it("resource (RFC 8707) tem de ser este MCP — barra final tolerada", () => {

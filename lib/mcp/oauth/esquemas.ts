@@ -3,6 +3,7 @@
  * consentimento, token e revogação. Tudo que chega de fora passa por aqui.
  */
 import { z } from "zod";
+import { ESCOPOS_MCP } from "./config";
 
 /** Hosts de loopback: o único caso em que `http:` vale (RFC 8252 §7.3). */
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -107,11 +108,17 @@ export const identidadeDoPedidoSchema = z.object({
   state: z.string().max(2000).optional(),
 });
 
-export const consentimentoSchema = pedidoDeAutorizacaoSchema.extend({
-  organization_id: z.string().uuid(),
-  acesso: z.enum(["leitura", "leitura_e_escrita"]),
-  decisao: z.enum(["permitir", "negar"]),
+export const pedidoVinculadoSchema = pedidoDeAutorizacaoSchema.extend({
+  pedido_id: z.string().regex(/^[a-f0-9]{64}$/),
 });
+
+export const consentimentoSchema = pedidoVinculadoSchema.extend({
+  organization_id: z.string().uuid(),
+  acesso: z.enum(["leitura", "leitura_e_escrita"]).optional(),
+  escopos: z.array(z.enum(ESCOPOS_MCP)).max(4).optional(),
+  decisao: z.enum(["permitir", "negar"]),
+}).refine(c => (c.acesso === undefined) !== (c.escopos === undefined))
+  .refine(c => !c.escopos || (new Set(c.escopos).size === c.escopos.length && (c.decisao === "negar" || c.escopos.length > 0)));
 export type Consentimento = z.infer<typeof consentimentoSchema>;
 
 const credenciaisDoCorpo = {
@@ -151,13 +158,15 @@ export async function lerCorpoOAuth(req: Request): Promise<Record<string, string
     if (tipo.includes("application/json")) {
       const bruto: unknown = await req.json();
       if (!bruto || typeof bruto !== "object" || Array.isArray(bruto)) return null;
+      if ("scope" in bruto && typeof bruto.scope !== "string") return null;
       const saida: Record<string, string> = {};
       for (const [k, v] of Object.entries(bruto)) if (typeof v === "string") saida[k] = v;
       return saida;
     }
     const texto = await req.text();
     if (texto.length > 16_000) return null;
-    return Object.fromEntries(new URLSearchParams(texto));
+    const params = new URLSearchParams(texto);
+    return params.getAll("scope").length > 1 ? null : Object.fromEntries(params);
   } catch {
     return null;
   }

@@ -14,7 +14,7 @@
  *   `mcp:write`        -> habilita write tools (S-13.04)
  *   `actor:module:<publisher>/<name>` -> token de módulo conectado (spec 33, F2)
  */
-import { createHash } from "node:crypto";
+import { byteaDoHash } from "./oauth/segredos";
 
 import type { Actor } from "@/lib/api/handlers/types";
 import { registrarFalhaDeToken, tokenFailureLimited } from "@/lib/auth/rate-limit";
@@ -23,7 +23,27 @@ import { ROLE_RANK } from "@/lib/auth/types";
 import { ehOperante } from "@/lib/organizacao/operante";
 import { createAdminClient } from "@/lib/supabase/admin";
 
+// Somente o array criado nesta autenticação tem uma prova. JSON, cópias e
+// contextos construídos pelo runtime interno não carregam essa identidade.
+const configuracoes = new WeakMap<readonly string[], {
+  organizacao: string;
+  token: string;
+  escopos: ReadonlySet<string>;
+}>();
+
+export function configuracaoConferida(
+  scopes: readonly string[],
+  org: string | undefined,
+  token: string | undefined,
+  escopo: string,
+): boolean {
+  const prova = configuracoes.get(scopes);
+  return !!prova && prova.organizacao === org && prova.token === token && prova.escopos.has(escopo);
+}
+
 export interface McpAuthResult {
+  /** Somente após conferir concessão OAuth e vínculo atual no banco. */
+  configAutorizada?: true;
   organizationId: string;
   role: Role;
   actor: Actor;
@@ -189,8 +209,7 @@ export async function resolveApiToken(
     throw new ApiTokenError("malformed", "Invalid token format.");
   }
 
-  const tokenHash = createHash("sha256").update(plaintext).digest();
-  const hashLiteral = `\\x${tokenHash.toString("hex")}`;
+  const hashLiteral = byteaDoHash(plaintext);
 
   const supabase = createAdminClient();
   const { data, error } = await supabase
@@ -304,13 +323,36 @@ export async function validateBearerToken(
 
   const role = scopesRole(resolved.scopes);
   const actor = deriveActor(resolved.scopes, resolved.id);
+  let configAutorizada = false;
+  if (opcoes.portaDoMcp && resolved.scopes.includes(ESCOPO_SO_MCP) &&
+      resolved.scopes.some(s => s === "config:read" || s === "config:write") &&
+      !resolved.orgSuspensa && actor.type === "api_token" && role === "admin" &&
+      !resolved.scopes.some(s => s.startsWith("actor:"))) {
+    const { data, error } = await createAdminClient().rpc("fn_mcp_oauth_config_autorizada", {
+      p_org: resolved.organizationId,
+      p_token: resolved.id,
+      p_hash: byteaDoHash(plaintext),
+    });
+    if (error) throw new McpAuthError(-32603, 500, "Could not verify OAuth grant.");
+    configAutorizada = data === true;
+    if (configAutorizada) {
+      configuracoes.set(resolved.scopes, {
+        organizacao: resolved.organizationId,
+        token: resolved.id,
+        escopos: new Set(resolved.scopes),
+      });
+    }
+  }
 
   return {
     organizationId: resolved.organizationId,
     role,
     actor,
     apiTokenId: resolved.id,
-    scopes: resolved.scopes,
+    ...(configAutorizada ? { configAutorizada: true as const } : {}),
+    scopes: opcoes.portaDoMcp && !configAutorizada
+      ? resolved.scopes.filter(s => s !== "config:read" && s !== "config:write")
+      : resolved.scopes,
     ...(resolved.orgSuspensa ? { orgSuspensa: true as const } : {}),
   };
 }

@@ -215,5 +215,4 @@ export interface Produto {
 
 /** As colunas que a tela e a rota leem — uma lista, não duas. */
 export const COLUNAS_DO_PRODUTO =
-  "id, codigo, nome, descricao, marca, categoria, capacidade, preco_cents, moeda, custo_cents, " +
-  "controla_estoque, quantidade, ativo, origem, imagem_url, fotos, updated_at";
+  "id, codigo, nome, descricao, marca, categoria, capacidade, preco_cents, moeda, custo_cents, controla_estoque, quantidade, ativo, origem, imagem_url, fotos, updated_at";

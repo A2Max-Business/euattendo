@@ -6,6 +6,8 @@
  * — é assim que as tools distinguem "um token de fora chamando" de "o agente da
  * casa operando o turno". Esta função usa exatamente essa diferença:
  *
+ *   • `config:read` e `config:write` sempre exigem concessão OAuth revalidada,
+ *     inclusive se o chamador não forneceu tokenScopes. Nos demais casos:
  *   • `ctx.tokenScopes === undefined` → runtime interno; a checagem não se aplica
  *     (o poder do agente já é limitado por `requiresRole` e pelo catálogo ligado
  *     na tela);
@@ -17,12 +19,19 @@
  * `actor:ai_agent` vira `ai_agent` (`deriveActor`) e passaria batido.
  */
 import type { McpContext } from "./types";
-import { McpAuthError } from "./auth";
+import { configuracaoConferida, McpAuthError } from "./auth";
 
 export function exigeEscopoDoTokenDeIntegracao(
-  ctx: Pick<McpContext, "tokenScopes">,
+  ctx: Pick<McpContext, "tokenScopes"> & Partial<Pick<McpContext, "configAutorizada" | "actor" | "role" | "organizationId" | "apiTokenId">>,
   escopo: string,
 ): void {
+  if (escopo === "config:read" || escopo === "config:write") {
+    if (ctx.configAutorizada && ctx.actor?.type === "api_token" && ctx.role === "admin" &&
+        ctx.actor.id === ctx.apiTokenId && ctx.tokenScopes?.includes("aud:mcp") &&
+        ctx.tokenScopes.includes(escopo) &&
+        configuracaoConferida(ctx.tokenScopes, ctx.organizationId, ctx.apiTokenId, escopo)) return;
+    throw new McpAuthError(-32002, 403, "Administrative OAuth grant required.", "forbidden_role");
+  }
   if (ctx.tokenScopes === undefined) return;
   if (ctx.tokenScopes.includes(escopo)) return;
   throw new McpAuthError(

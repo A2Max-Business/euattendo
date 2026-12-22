@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as AuthDoMcp from "@/lib/mcp/auth";
 
 const h = vi.hoisted(() => ({
+  pendentes: new Set<string>(),
   clientes: new Map<string, Record<string, unknown>>(),
   inserts: [] as { tabela: string; payload: Record<string, unknown> }[],
   rpcs: [] as { nome: string; args: Record<string, unknown> }[],
@@ -62,6 +63,13 @@ vi.mock("@/lib/supabase/admin", () => ({
     },
     rpc: (nome: string, args: Record<string, unknown>) => {
       h.rpcs.push({ nome, args });
+      if (nome === "fn_mcp_oauth_iniciar_consentimento") {
+        h.pendentes.add(String(args.p_resumo));
+        return Promise.resolve({data:null,error:null});
+      }
+      if (nome === "fn_mcp_oauth_consumir_consentimento") {
+        return Promise.resolve({data:h.pendentes.delete(String(args.p_resumo)),error:null});
+      }
       if (nome === "fn_mcp_oauth_registrar_cliente") {
         const { motivo, despejados } = h.registro;
         return Promise.resolve({
@@ -111,6 +119,7 @@ function form(campos: Record<string, string>): string {
 }
 
 beforeEach(() => {
+  h.pendentes.clear();
   h.clientes.clear();
   h.clientes.set(CLIENT_ID, CLIENTE);
   h.inserts = [];
@@ -131,14 +140,16 @@ describe("/api/mcp sem token: o 401 ensina onde pegar um", () => {
     const desafio = resp.headers.get("www-authenticate") ?? "";
     expect(desafio).toMatch(/^Bearer /);
     // A origem é a de NEXT_PUBLIC_APP_URL (nunca do Host da requisição) — a do ambiente do teste.
-    const { enderecosOAuth } = await import("@/lib/mcp/oauth/config");
+    const { enderecosOAuth, ESCOPOS_MCP } = await import("@/lib/mcp/oauth/config");
     expect(desafio).toContain(`resource_metadata="${enderecosOAuth().metadadosDoRecurso}"`);
+    expect(desafio).toContain(`scope="${ESCOPOS_MCP.join(" ")}"`);
     expect(enderecosOAuth().metadadosDoRecurso).toMatch(/^https?:\/\/[^/]+\/\.well-known\/oauth-protected-resource$/);
     expect(desafio).not.toContain("invalid_token");
   });
 
   it("com token apresentado e recusado, diz invalid_token", async () => {
     const { POST } = await import("@/app/api/mcp/route");
+    const { ESCOPOS_MCP } = await import("@/lib/mcp/oauth/config");
     const resp = await POST(
       new NextRequest("http://localhost:3000/api/mcp", {
         method: "POST",
@@ -146,7 +157,9 @@ describe("/api/mcp sem token: o 401 ensina onde pegar um", () => {
         headers: { authorization: "Bearer dsk_morto_x" },
       }),
     );
-    expect(resp.headers.get("www-authenticate")).toContain('error="invalid_token"');
+    const desafio = resp.headers.get("www-authenticate") ?? "";
+    expect(desafio).toContain(`scope="${ESCOPOS_MCP.join(" ")}"`);
+    expect(desafio).toContain('error="invalid_token"');
   });
 });
 
@@ -262,6 +275,26 @@ describe("GET /api/mcp/oauth/authorize", () => {
     expect(html).toContain("window.location.replace(");
     expect(html).toContain("/oauth/mcp/consentir?");
     expect(resp.headers.get("location")).toBeNull();
+  });
+
+  it("aceita os quatro escopos e também pedido sem scope (padrão operacional no formulário)", async () => {
+    const { GET } = await import("./authorize/route");
+    const comQuatro = await GET(
+      new Request(`http://x/api/mcp/oauth/authorize?${query({ scope: "mcp:read mcp:write config:read config:write" })}`),
+    );
+    expect(comQuatro.status).toBe(200);
+    const htmlQuatro = await comQuatro.text();
+    expect(htmlQuatro).toContain("/oauth/mcp/consentir?");
+    expect(htmlQuatro).toContain("config%3Aread");
+    expect(htmlQuatro).toContain("config%3Awrite");
+
+    const paramsSemScope = new URLSearchParams(query());
+    paramsSemScope.delete("scope");
+    const semScope = await GET(new Request(`http://x/api/mcp/oauth/authorize?${paramsSemScope.toString()}`));
+    expect(semScope.status).toBe(200);
+    const htmlSemScope = await semScope.text();
+    expect(htmlSemScope).toContain("/oauth/mcp/consentir?");
+    expect(htmlSemScope).not.toContain("scope=");
   });
 
   it("redirect_uri não registrado: página de erro, NUNCA redirecionamento", async () => {
@@ -385,6 +418,22 @@ describe("POST /api/mcp/oauth/token", () => {
     expect(((await resp.json()) as { error: string }).error).toBe("unsupported_grant_type");
   });
 
+  it.each(["", " ", "desconhecido", "mcp:read outro"])("recusa refresh com scope inválido %j antes da rotação", async scope => {
+    const resp = await post({grant_type:"refresh_token", refresh_token:"dsr_velho", client_id:CLIENT_ID, scope});
+    expect(await resp.json()).toMatchObject({error:"invalid_scope"});
+    expect(h.rpcs).toHaveLength(0);
+  });
+
+  it("ausência preserva o teto e pedido não concedido retorna invalid_scope", async () => {
+    h.rpcResposta = {data:[{motivo:"invalid_scope"}],error:null};
+    const campos = {grant_type:"refresh_token", refresh_token:"dsr_velho", client_id:CLIENT_ID};
+    await post(campos);
+    expect(h.rpcs[0]?.args.p_escopos).toBeNull();
+    const resp = await post({...campos,scope:"config:write"});
+    expect(h.rpcs[1]?.args.p_escopos).toEqual(["config:write"]);
+    expect(await resp.json()).toMatchObject({error:"invalid_scope"});
+  });
+
   it("renovação rotaciona e audita token_renovado", async () => {
     h.rpcResposta = { data: [{ motivo: null, organization_id: "org-1", api_token_id: "tok-1", concessao_id: "con-1", escopos: ["mcp:read"] }], error: null };
     const resp = await post({ grant_type: "refresh_token", refresh_token: "dsr_velho", client_id: CLIENT_ID, scope: "mcp:read" });
@@ -450,10 +499,73 @@ describe("POST /api/v1/mcp/oauth/consentir", () => {
     ...extra,
   });
   const admin = { ok: true, user: { id: "u-1", idioma: "pt-BR", support: null }, org: { orgId: ORG, role: "admin" } };
-  const post = async (b: Record<string, string>) => {
+  async function iniciar(entrada: Record<string,unknown>) {
+    const { GET } = await import("./authorize/route");
+    const q = new URLSearchParams();
+    for (const [k,v] of Object.entries(entrada)) if (typeof v === "string") q.set(k,v);
+    const resp = await GET(new Request("http://localhost:3000/api/mcp/oauth/authorize?" + q));
+    const cookie = resp.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const pedido_id = (await resp.text()).match(/pedido_id=([a-f0-9]{64})/)?.[1] ?? "0".repeat(64);
+    return {cookie,pedido_id};
+  }
+
+  const post = async (b: Record<string, unknown>, prova?: Awaited<ReturnType<typeof iniciar>>) => {
     const { POST } = await import("@/app/api/v1/mcp/oauth/consentir/route");
-    return POST(new NextRequest("http://localhost:3000/api/v1/mcp/oauth/consentir", { method: "POST", body: JSON.stringify(b) }));
+    const { cookie, pedido_id } = prova ?? await iniciar(b);
+    return POST(new NextRequest("http://localhost:3000/api/v1/mcp/oauth/consentir", {
+      method: "POST", headers: { cookie }, body: JSON.stringify({...b,pedido_id}),
+    }));
   };
+
+  it("recusa alterações até entre clientes e retornos válidos, sem consumir o original", async () => {
+    h.authz = admin;
+    const outro = "dcc_" + "b".repeat(32);
+    const uri = "https://chatgpt.com/outra";
+    h.clientes.set(outro, {...CLIENTE,client_id:outro});
+    h.clientes.set(CLIENT_ID,{...CLIENTE,redirect_uris:[REDIRECT,uri]});
+    const prova = await iniciar(corpo());
+    for (const campo of [
+      {client_id:outro}, {redirect_uri:uri}, {scope:"mcp:read mcp:write config:write"},
+      {state:"outro"}, {resource:"http://localhost:3000/api/mcp"},
+      {code_challenge:"b".repeat(43)}, {code_challenge_method:"plain"},
+    ]) {
+      expect((await post({...corpo(),...campo},prova)).status).toBe(400);
+    }
+    expect((await post(corpo(),{...prova,cookie:""})).status).toBe(400);
+    expect(h.inserts).toHaveLength(0);
+    const respostas = await Promise.all([post(corpo(),prova),post(corpo(),prova)]);
+    expect(respostas.map(r=>r.status).sort()).toEqual([200,400]);
+    expect(h.inserts).toHaveLength(1);
+  });
+
+  it("cancelamento e expiração impedem emissão posterior", async () => {
+    h.authz = admin;
+    const prova = await iniciar(corpo());
+    expect((await post(corpo({decisao:"negar"}),prova)).status).toBe(200);
+    expect((await post(corpo(),prova)).status).toBe(400);
+    const vencido = await iniciar(corpo());
+    h.pendentes.clear();
+    expect((await post(corpo(),vencido)).status).toBe(400);
+    expect(h.inserts).toHaveLength(0);
+  });
+
+  it("só grava a seleção explícita e audita sem código nem desafio", async () => {
+    h.authz = admin;
+    const resp = await post({...corpo(), acesso:undefined, scope:"mcp:read config:write", escopos:["config:write"]});
+    expect(resp.status).toBe(200);
+    expect(h.inserts[0]?.payload.escopos).toEqual(["config:write"]);
+    expect(h.auditadas[0]).toMatchObject({metadata:{escopos:["config:write"]}});
+    expect(JSON.stringify(h.auditadas)).not.toMatch(/dco_|code_challenge|codigo_hash|st-9/);
+  });
+
+  it("recusa seleção vazia, ambígua, desconhecida ou além do pedido", async () => {
+    h.authz = admin;
+    for (const escopos of [[],["config:read"],["extra"],["mcp:read","mcp:read"]]) {
+      expect((await post({...corpo(), acesso:undefined, escopos})).status).toBe(400);
+    }
+    expect((await post({...corpo(), escopos:["mcp:read"]})).status).toBe(400);
+    expect(h.inserts).toHaveLength(0);
+  });
 
   it("permitir: guarda o hash do código e devolve a volta com code, state e iss", async () => {
     h.authz = admin;

@@ -6,8 +6,8 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: a2max-business/euattendo
-  IMAGE_TAG: 1.137.0-mcp-v2
-  APPROVED_SHA: c0917cb07d36fbd204f4b63bd83ca9cf93aff7aa
+  IMAGE_TAG: 1.137.0-mcp-v2-hotfix1
+  APPROVED_SHA: d2a014a951b1fcf54edf737feebc2ab345049e6d
 
 jobs:
   publicar-euattendo-amd64:

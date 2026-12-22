@@ -39,9 +39,11 @@ describe("descoberta (RFC 9728 / RFC 8414)", () => {
 
   it("o desafio do 401 aponta os metadados e só diz invalid_token quando houve token", () => {
     expect(desafioBearer(E, false)).toBe(
-      'Bearer resource_metadata="https://crm.exemplo.com/.well-known/oauth-protected-resource", scope="mcp:read mcp:write"',
+      'Bearer resource_metadata="https://crm.exemplo.com/.well-known/oauth-protected-resource", scope="mcp:read mcp:write config:read config:write"',
     );
-    expect(desafioBearer(E, true)).toContain('error="invalid_token"');
+    expect(desafioBearer(E, true)).toBe(
+      'Bearer resource_metadata="https://crm.exemplo.com/.well-known/oauth-protected-resource", scope="mcp:read mcp:write config:read config:write", error="invalid_token"',
+    );
   });
 });
 

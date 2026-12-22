@@ -16,8 +16,9 @@ flowchart LR
   Token --> Auditoria
 ```
 
-Os quatro escopos são independentes. Escrita não concede leitura. Sem
-`scope`, o desafio e o formulário oferecem somente os dois escopos operacionais.
+Os quatro escopos são independentes. Escrita não concede leitura. O desafio HTTP 401 anuncia os quatro escopos suportados em paridade com os
+metadados de descoberta; sem `scope` na autorização, o formulário continua
+oferecendo somente os dois escopos operacionais.
 O formato antigo `acesso` só seleciona permissões operacionais. Na autorização,
 `openid` e `offline_access` podem acompanhar escopos reconhecidos, sem conceder
 poderes. Seleções administrativas começam desmarcadas e são limpas ao trocar de empresa.
